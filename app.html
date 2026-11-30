@@ -3091,7 +3091,7 @@
     if (L.itens === null) {
       $("listaPendLigar").innerHTML = '<span class="vl-mu">Procurando as pendências abertas do site...</span>';
       try {
-        const r = conferir(await banco.from("pendencias").select("id,aba,tag,texto,estado,responsavel,mes").eq("site_chave", chave).in("estado", ["Nova", "Em tratativa"]).order("id"));
+        const r = conferir(await banco.from("pendencias").select("id,aba,tag,texto,estado,responsavel,mes").not("chave", "like", "%|SEMPDF").eq("site_chave", chave).in("estado", ["Nova", "Em tratativa"]).order("id"));
         if (L.chave !== chave) return;
         L.itens = await pdAplicarCorte(r);
       } catch (e) { L.itens = []; }
@@ -6232,8 +6232,8 @@
   async function atualizarPendencias() {
     try {
       const fx = faixaDoPeriodo();
-      const abertas = conferir(await banco.from("pendencias").select("*").in("estado", ["Nova", "Em tratativa"]).order("id").limit(5000));
-      const conc = conferir(await banco.from("pendencias").select("*").in("estado", ["Resolvida", "Não resolvida"]).gte("mes", fx[0].slice(0, 7) + "-01").lte("mes", fx[1]).order("id").limit(5000));
+      const abertas = conferir(await banco.from("pendencias").select("*").not("chave", "like", "%|SEMPDF").in("estado", ["Nova", "Em tratativa"]).order("id").limit(5000));
+      const conc = conferir(await banco.from("pendencias").select("*").not("chave", "like", "%|SEMPDF").in("estado", ["Resolvida", "Não resolvida"]).gte("mes", fx[0].slice(0, 7) + "-01").lte("mes", fx[1]).order("id").limit(5000));
       estado.pd.itens = await pdSemExpurgo(await pdAplicarCorte(abertas.concat(conc)));
       let sc = [];
       try { sc = conferir(await banco.from("pendencias_sites").select("*").limit(5000)); } catch (e) { sc = []; }
@@ -6621,7 +6621,7 @@
       if (regAl) { const x = pv[String(regAl.visita_id)]; estado.val.visitaHoras = estado.val.visitaHoras || {}; if (x) estado.val.visitaHoras[regAl.id] = { ent: x.hora_entrada ? new Date(x.hora_entrada).getTime() : null, sai: x.hora_saida ? new Date(x.hora_saida).getTime() : null }; }
     } catch (e) { /* sem visitas */ }
     // tratativas (Validação offline)
-    const pds = await pdAplicarCorte(await seguro(banco.from("pendencias").select("*").eq("site_chave", chave).eq("mes", ini).order("id")));
+    const pds = await pdAplicarCorte(await seguro(banco.from("pendencias").select("*").not("chave", "like", "%|SEMPDF").eq("site_chave", chave).eq("mes", ini).order("id")));
     // visitas do mês (todas as equipes): o registro do que foi feito no site
     let vmes = [];
     try {
