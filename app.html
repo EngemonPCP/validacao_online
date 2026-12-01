@@ -1541,6 +1541,28 @@
   // ===========================================================================
   const banco = supabase.createClient(ENDERECO, CHAVE);
 
+  // Cronograma é guardado por mês: pega os equipamentos do mês do caso; sem o mês, usa o mais recente até ele (ou o primeiro depois).
+  function escolherMesEquip(linhas, mes) {
+    if (!linhas.length || !("mes" in linhas[0])) return linhas;
+    const ms = linhas.map(function (r) { return r.mes; }).filter(function (m, i, a) { return a.indexOf(m) === i; }).sort();
+    const alvo = ms.filter(function (m) { return m <= mes; }).pop() || ms[0];
+    return linhas.filter(function (r) { return r.mes === alvo; });
+  }
+  // Mês do caso pelo mês da base em que as WOs estão (um caso de novembro fechado em dezembro continua sendo de novembro).
+  async function mesDoCasoWos(r) {
+    try {
+      const nums = ((r && r.wos) || []).map(function (w) { return String(w && w.wo != null ? w.wo : w || "").trim(); }).filter(Boolean);
+      if (nums.length) {
+        const q = await banco.from("base_preventiva").select("wo,mes").in("wo", nums.slice(0, 200));
+        if (!q.error && (q.data || []).length) return q.data.map(function (x) { return x.mes; }).sort().pop();
+      }
+    } catch (e) { /* cai na data do caso */ }
+    return mesDoCaso(r);
+  }
+  function mesDoCaso(r) {
+    const d = (r && (r.mes || r.criado_em || r.analise_em || r.encerrada_em || r.created_at)) || new Date().toISOString();
+    return String(d).slice(0, 7);
+  }
   function conferir(resposta) {
     if (resposta.error) throw new Error(resposta.error.message);
     return resposta.data;
@@ -5437,7 +5459,7 @@
     irParaTela("SiteVal");
     $("svCorpo").innerHTML = '<div class="vl-vazio">Carregando...</div>';
     try {
-      const todas = conferir(await banco.from("equipamentos_base").select("*").eq("site_chave", reg.site_chave).order("segmento").order("tag").order("id"));
+      const todas = escolherMesEquip(conferir(await banco.from("equipamentos_base").select("*").eq("site_chave", reg.site_chave).order("segmento").order("tag").order("id")), await mesDoCasoWos(reg));
       const wos = reg.wos || [];
       let casam = todas.filter(function (r) { return wos.some(function (w) { return tipoCasa(r.tipo, w.tipo); }); });
       const semEquip = wos.filter(function (w) { return !todas.some(function (r) { return tipoCasa(r.tipo, w.tipo); }); }).map(function (w) { return tipoCurto(w.tipo); });
@@ -6135,7 +6157,7 @@
       O.vals[c.id] = r[0] || null;
       try {
         if (r[0] && r[0].site_chave) {
-          const todas = conferir(await banco.from("equipamentos_base").select("*").eq("site_chave", r[0].site_chave).order("segmento").order("tag").order("id"));
+          const todas = escolherMesEquip(conferir(await banco.from("equipamentos_base").select("*").eq("site_chave", r[0].site_chave).order("segmento").order("tag").order("id")), await mesDoCasoWos(r[0]));
           const wz = r[0].wos || c.wos || [];
           let casam = todas.filter(function (x) { return wz.some(function (w) { return tipoCasa(x.tipo, w.tipo); }); });
           if (!casam.length && todas.length) casam = todas;

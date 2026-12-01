@@ -27,6 +27,7 @@
     td, th { border-bottom:1px solid #e8ecf0; padding:8px 10px; text-align:left; }
     .ok { color:#1e6b45; } .erro { color:#a6281f; } .aviso { color:#8f5a0a; }
     .oculto { display:none; }
+    .uso { margin:14px 0; } .ut { display:flex; justify-content:space-between; margin-bottom:6px; } .ub { height:8px; background:#e8ecf0; border-radius:4px; overflow:hidden; } .ub i { display:block; height:100%; width:0; background:#1d4f91; } .ub i.alto { background:#b7791f; } .ub i.cheio { background:#a6281f; }
     .pequeno { font-size:13px; color:#5f6b7a; }
   </style>
 </head>
@@ -57,6 +58,14 @@
     <table id="tabelaPrevia"></table>
     <button id="botaoGravar" disabled>Gravar no banco</button>
     <div id="msgGravar"></div>
+  </div>
+
+  <div class="caixa oculto" id="caixaUso">
+    <h2>Uso do sistema</h2>
+    <div class="pequeno" style="margin-bottom:10px">Acompanhe quanto espaço já foi usado. Os limites são os do plano gratuito.</div>
+    <div class="uso"><div class="ut"><span>Banco de dados (Supabase)</span><b id="usoBanco">—</b></div><div class="ub"><i id="barBanco"></i></div><div class="pequeno" id="obsBanco"></div></div>
+    <div class="uso"><div class="ut"><span>Fotos (Cloudflare R2)</span><b id="usoFotos">—</b></div><div class="ub"><i id="barFotos"></i></div><div class="pequeno" id="obsFotos"></div></div>
+    <button id="botaoUso">Atualizar</button> <span class="pequeno" id="msgUso"></span>
   </div>
 
   <h1>Cadastro de sites (siglas por endereço)</h1>
@@ -482,7 +491,32 @@
         mostrarUltimaVal();
         mostrarUltimaAtualizacao();
         mostrarUltimaSites();
+        $("caixaUso").classList.remove("oculto");
+        mostrarUso();
       });
+
+      // ---- uso do sistema (banco e fotos) ----
+      const FOTOS_URL = "https://fotos-engemon.performance-telecom.workers.dev";
+      const LIMITE_BANCO = 500 * 1024 * 1024, LIMITE_FOTOS = 10 * 1024 * 1024 * 1024;   // plano gratuito do Supabase (500 MB) e do R2 (10 GB)
+      function tamanho(b) { return b >= 1073741824 ? (b / 1073741824).toFixed(2).replace(".", ",") + " GB" : (b / 1048576).toFixed(1).replace(".", ",") + " MB"; }
+      function barra(id, usado, limite) { const p = Math.min(100, usado / limite * 100), e = $(id); e.style.width = p + "%"; e.className = p >= 90 ? "cheio" : p >= 70 ? "alto" : ""; return p; }
+      async function mostrarUso() {
+        $("msgUso").textContent = "Consultando...";
+        try {
+          const rb = await banco.rpc("uso_banco");
+          if (rb.error) { $("usoBanco").textContent = "indisponível"; $("obsBanco").textContent = "Rode o SQL uso_banco_sql.txt no Supabase (" + rb.error.message + ")"; }
+          else { const b = Number(rb.data && rb.data.bytes); const p = barra("barBanco", b, LIMITE_BANCO); $("usoBanco").textContent = tamanho(b) + " de 500 MB"; $("obsBanco").textContent = p.toFixed(1).replace(".", ",") + "% do limite gratuito"; }
+        } catch (e) { $("usoBanco").textContent = "indisponível"; }
+        try {
+          const ses = await banco.auth.getSession();
+          const rf = await fetch(FOTOS_URL + "/uso", { headers: { Authorization: "Bearer " + ses.data.session.access_token } });
+          if (!rf.ok) throw new Error(rf.status);
+          const f = await rf.json(); const p = barra("barFotos", f.bytes, LIMITE_FOTOS);
+          $("usoFotos").textContent = tamanho(f.bytes) + " de 10 GB"; $("obsFotos").textContent = f.objetos + " fotos · " + p.toFixed(2).replace(".", ",") + "% do limite gratuito";
+        } catch (e) { $("usoFotos").textContent = "indisponível"; $("obsFotos").textContent = "Atualize o Worker no Cloudflare com o arquivo worker.js novo."; }
+        $("msgUso").textContent = "";
+      }
+      $("botaoUso").addEventListener("click", mostrarUso);
 
       async function mostrarUltimaAtualizacao() {
         const r = await banco.from("base_preventiva")
@@ -716,10 +750,10 @@
       }
 
       async function mostrarUltimaEquip() {
-        const r = await banco.from("equipamentos_base").select("atualizado_em").order("atualizado_em", { ascending: false }).limit(1);
+        const r = await banco.from("equipamentos_base").select("atualizado_em,mes").order("atualizado_em", { ascending: false }).limit(1);
         if (r.error) { $("ultimaEquip").innerHTML = '<span class="erro">Não consegui ler os equipamentos (o SQL da validação já foi rodado?): ' + r.error.message + "</span>"; return; }
         $("ultimaEquip").textContent = r.data.length
-          ? "Última atualização dos equipamentos: " + new Date(r.data[0].atualizado_em).toLocaleString("pt-BR")
+          ? "Última atualização dos equipamentos (mês " + r.data[0].mes + "): " + new Date(r.data[0].atualizado_em).toLocaleString("pt-BR")
           : "Os equipamentos ainda não foram enviados.";
       }
 
@@ -742,7 +776,7 @@
         equipParaGravar = r.linhas;
         const sites = {};
         r.linhas.forEach(function (l) { sites[l.site_chave] = true; });
-        $("resumoEquip").innerHTML = "<p>Aba lida: <b>" + aba + "</b> · equipamentos: <b>" + r.linhas.length + "</b> · sites: <b>" + Object.keys(sites).length + "</b>" +
+        $("resumoEquip").innerHTML = "<p>Mês do Cronograma: <b>" + MES_DA_CARGA() + "</b> (campo 'Mês desta carga') · Aba lida: <b>" + aba + "</b> · equipamentos: <b>" + r.linhas.length + "</b> · sites: <b>" + Object.keys(sites).length + "</b>" +
           (r.semSite ? " · linhas sem site (ignoradas): " + r.semSite : "") + "</p>" +
           (r.faltando.length ? '<p class="aviso">Colunas não encontradas: ' + r.faltando.join(", ") + "</p>" : "");
         $("botaoGravarEquip").disabled = r.linhas.length === 0;
@@ -750,12 +784,14 @@
       });
 
       $("botaoGravarEquip").addEventListener("click", async function () {
+        if (!confirm("Gravar este Cronograma como o mês " + MES_DA_CARGA() + "? (use o campo 'Mês desta carga' para trocar). Os outros meses não serão apagados.")) return;
         $("botaoGravarEquip").disabled = true;
         const carimbo = new Date().toISOString();
         const lote = 500;
+        const mesEquip = MES_DA_CARGA();   // o Cronograma é guardado por mês: carregar dezembro não apaga novembro
         let gravadas = 0;
         for (let i = 0; i < equipParaGravar.length; i += lote) {
-          const parte = equipParaGravar.slice(i, i + lote).map(function (l) { return Object.assign({}, l, { atualizado_em: carimbo }); });
+          const parte = equipParaGravar.slice(i, i + lote).map(function (l) { return Object.assign({}, l, { atualizado_em: carimbo, mes: mesEquip }); });
           const r = await banco.from("equipamentos_base").insert(parte);
           if (r.error) {
             $("msgGravarEquip").innerHTML = '<span class="erro">Erro ao gravar: ' + r.error.message + " (os equipamentos anteriores foram mantidos)</span>";
@@ -766,7 +802,7 @@
           gravadas += parte.length;
           $("msgGravarEquip").textContent = "Gravando... " + gravadas + " de " + equipParaGravar.length;
         }
-        const limpeza = await banco.from("equipamentos_base").delete().lt("atualizado_em", carimbo);
+        const limpeza = await banco.from("equipamentos_base").delete().eq("mes", mesEquip).lt("atualizado_em", carimbo);
         $("msgGravarEquip").innerHTML = limpeza.error
           ? '<span class="aviso">Gravei ' + gravadas + " equipamentos, mas não consegui remover os antigos: " + limpeza.error.message + "</span>"
           : '<span class="ok">Pronto: ' + gravadas + " equipamentos gravados.</span>";

@@ -383,6 +383,19 @@
   function nums(l) { return (String(l).match(/-?\d+(?:[.,]\d+)?/g) || []).map(function (x) { return parseFloat(x.replace(",", ".")); }); }
   function situacaoDe(l) { const m = String(l).match(/(NÃO OK|NAO OK|OK|NA)\s*$/); return m ? m[1] : null; }
   function fmt(v) { return String(Math.round(v * 100) / 100).replace(".", ","); }
+  // Decimais não contam: dois valores são iguais se algum arredondamento (para baixo ou para cima) de um bater com o outro. Ex.: 28,1 e 29 = igual; 28 e 30 = diferente.
+  function igualArred(a, b) { return Math.floor(a) <= Math.ceil(b) && Math.floor(b) <= Math.ceil(a); }
+  // Cronograma é guardado por mês: pega os equipamentos do mês do caso; sem o mês, usa o mais recente até ele (ou o primeiro depois).
+  function escolherMesEquip(linhas, mes) {
+    if (!linhas.length || !("mes" in linhas[0])) return linhas;
+    const ms = linhas.map(function (r) { return r.mes; }).filter(function (m, i, a) { return a.indexOf(m) === i; }).sort();
+    const alvo = ms.filter(function (m) { return m <= mes; }).pop() || ms[0];
+    return linhas.filter(function (r) { return r.mes === alvo; });
+  }
+  function mesDoCaso(r) {
+    const d = (r && (r.mes || r.criado_em || r.analise_em || r.encerrada_em || r.created_at)) || new Date().toISOString();
+    return String(d).slice(0, 7);
+  }
   function dentro(v, faixas) { return faixas.some(function (f) { return v >= f[0] && v <= f[1]; }); }
 
   // Lê os valores de uma linha de medição pela posição das colunas do cabeçalho (campo em branco = null).
@@ -507,16 +520,22 @@
       else if (pos.length >= 2 && desqDesvio(pos) > LIM.desqCorrente) a.push(c[1] + " desequilibrada (" + fmt(desqDesvio(pos)) + "%): " + lista(c[2]) + " A||Desequilíbrio = maior desvio de uma fase em relação à média ÷ média. Média das fases: " + fmt(media(pos)) + " A; maior desvio: " + fmt(Math.max.apply(null, pos.map(function (x) { return Math.abs(x - media(pos)); }))) + " A (" + fmt(desqDesvio(pos)) + "%); o limite é " + LIM.desqCorrente + "%.");
       if (v.length >= 2 && v.every(function (x) { return x === v[0]; }) && v[0] !== 0) a.push(c[1] + " igual " + (v.length === 3 ? "nas 3 fases" : "nas " + v.length + " fases") + ": " + fmt(v[0]) + " A||" + (v.length === 3 ? "Três" : "Duas") + " medições idênticas sugerem que o valor foi copiado em vez de medido: correntes de fases diferentes dificilmente dão exatamente o mesmo valor.");
     });
+    // Corrente em fase cuja tensão é 0 V: só circula corrente onde há tensão (vale para a entrada AC dos retificadores e para os quadros).
+    [["Corrente entrada AC", m.acTensao, m.acCorrente, "Tensão entrada AC"], ["Corrente", m.tensaoFN, m.corrente, "Tensão fase-neutro"]].forEach(function (g) {
+      const tv = g[1] || [], cv = g[2] || [], nomes = ["R", "S", "T"], bad = [];
+      for (let q = 0; q < Math.min(tv.length, cv.length, 3); q++) if (tv[q] === 0 && cv[q] != null && !isNaN(cv[q]) && cv[q] > 0) bad.push("fase " + nomes[q] + " (" + fmt(cv[q]) + " A com " + g[3].toLowerCase() + " de 0 V)");
+      if (bad.length) a.push(g[0] + " em fase sem tensão: " + lista(cv) + " A||Há corrente em " + bad.join(" e ") + ". Só circula corrente numa fase que tem tensão, então ou a tensão dessa fase não foi medida (ficou 0), ou a corrente foi lançada na fase errada. A quantidade de fases com tensão deve ser igual à de fases com corrente.");
+    });
     // Balanceamento Corrente (A) é uma MEDIDA (o relatório não calcula %): as fases dele devem repetir a Corrente (A). Valor diferente = erro de preenchimento (ex.: tensão lançada no lugar da corrente).
     (function () {
       const cor = pres(m.corrente), bf = pres(m.balancFase);
       let dif = false, txtB = "";
       if (cor.length && bf.length) {
         const k = Math.min(cor.length, bf.length);
-        for (let q = 0; q < k; q++) if (Math.abs(cor[q] - bf[q]) > 0.05) dif = true;
+        for (let q = 0; q < k; q++) if (!igualArred(cor[q], bf[q])) dif = true;
         txtB = lista(m.balancFase) + " A" + (m.balancPct != null ? " (valor do balanceamento: " + fmt(m.balancPct) + ")" : "");
       } else if (cor.length && m.balancPct != null && !isNaN(m.balancPct)) {
-        if (Math.abs(media(cor) - m.balancPct) > 0.1) dif = true;
+        if (!igualArred(media(cor), m.balancPct)) dif = true;
         txtB = fmt(m.balancPct) + " A";
       }
       if (dif) a.push("Erro de preenchimento no Balanceamento de corrente: " + txtB + ", diferente da Corrente medida: " + lista(m.corrente) + " A||O campo Medição - Balanceamento Corrente (A) deve repetir as correntes medidas em Medição - Corrente (A). Valores diferentes indicam erro de preenchimento no campo do balanceamento (por exemplo, tensão lançada onde era corrente).");
@@ -670,12 +689,12 @@
     $("alarmeSite").innerHTML = ""; $("faixa").innerHTML = ""; $("blocos").innerHTML = ""; $("ignorados").innerHTML = ""; $("barra").classList.add("oculto"); $("areaPdf").classList.add("oculto");
     let wos = await banco.from("base_preventiva").select("wo,tipo,mes,programado_infratel,clr_sdr_site_helix").eq("mes", mes).ilike("programado_infratel", txt);
     if (!wos.error && !(wos.data || []).length) wos = await banco.from("base_preventiva").select("wo,tipo,mes,programado_infratel,clr_sdr_site_helix").eq("mes", mes).ilike("clr_sdr_site_helix", txt);
-    const eq = await banco.from("equipamentos_base").select("site,tipo,segmento,tag,status_eqpto,situacao_prev").eq("site_chave", E.siteChave);
+    const eq = await banco.from("equipamentos_base").select("*").eq("site_chave", E.siteChave);
     const va = await banco.from("validacao_cliente").select("*").eq("site_chave", E.siteChave);
     const rg = await banco.from("segmentos_regra").select("*");
     const falha = [wos, eq, va, rg].filter(function (r) { return r.error; })[0];
     if (falha) { $("msg").innerHTML = '<span class="erro">Não consegui consultar: ' + esc(falha.error.message) + "</span>"; return; }
-    E.wos = wos.data || []; E.equip = eq.data || []; E.vals = va.data || []; E.regras = rg.data || [];
+    E.wos = wos.data || []; E.equip = escolherMesEquip(eq.data || [], mes); E.vals = va.data || []; E.regras = rg.data || [];
     // WO expurgada não tem relatório para conferir: sai da análise (e as abas dela deixam de ser cobradas)
     let expurgadasSite = [];
     if (E.wos.length) {
@@ -2123,8 +2142,9 @@
     E.linhas.forEach(function (l) {
       const tag = l.tag || (l.rep && l.rep.tag) || "";
       const base = { aba: l.segTrocado || l.seg, tag: tag || null, setor: null };
-      if (!l.rep && (l.faltando || l.semPdf)) {
-        const tx = l.faltando ? "Aba obrigatória sem preenchimento no sistema do cliente" : "Consta na Validação, mas o PDF não foi enviado", t = pendTipo(tx);
+      if (!l.rep && l.semPdf && !l.faltando) return;   // "PDF não enviado" não vira pendência: a linha só aparece como Sem PDF na tela
+      if (!l.rep && l.faltando) {
+        const tx = "Aba obrigatória sem preenchimento no sistema do cliente", t = pendTipo(tx);
         out.push(Object.assign({}, base, { chave: pendChave(l.segTrocado || l.seg, tag, tx), tipo: t[0], texto: tx, evidencia: { wo: l.wo || null } }));
         return;
       }
