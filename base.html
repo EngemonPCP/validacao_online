@@ -422,21 +422,41 @@
         // Vale para o par encontrado agora e também para códigos provisórios que ficaram para trás numa carga anterior:
         // se a WO guardada não existe na planilha, procura a WO real do mesmo site e tipo (só quando houver uma única).
         const mapa = Object.assign({}, pares);
+        const daqui = {};         // WOs das validações cuja data é do mês que está sendo carregado: só essas podem ser trocadas
+        const existentes = {};   // WOs que já existem na base de algum mês: nunca são trocadas nem tratadas como provisórias
         const gNovas = porChave(novas);
         const realDe = function (w, site) {
           if (!w || !w.wo) return null;
           if (mapa[w.wo]) return mapa[w.wo];
-          if (codigosNovos[w.wo]) return null;
+          if (codigosNovos[w.wo] || existentes[w.wo] || !daqui[w.wo]) return null;
           const k = chaveBase({ programado_infratel: site, tipo: w.tipo, mes: mes });
           return gNovas[k] && gNovas[k].length === 1 ? gNovas[k][0].wo : null;
         };
         const trocarLista = function (lista, site) { let mudou = false; const nova = (lista || []).map(function (w) { const n = realDe(w, site); if (n && n !== w.wo) { mudou = true; mapa[w.wo] = n; return Object.assign({}, w, { wo: n }); } return w; }); return [mudou, nova]; };
         const val = [];
         for (let de = 0; ; de += 1000) {
-          const r = await banco.from("validacoes").select("id,site,wos,historico").order("id").range(de, de + 999);
+          const r = await banco.from("validacoes").select("id,site,data,wos,historico").order("id").range(de, de + 999);
           if (r.error) throw new Error("validacoes: " + r.error.message);
           r.data.forEach(function (x) { val.push(x); });
           if (r.data.length < 1000) break;
+        }
+        val.forEach(function (v) {
+          if (String(v.data || "").slice(0, 7) !== mes) return;
+          (v.wos || []).forEach(function (w) { if (w && w.wo) daqui[w.wo] = true; });
+          (v.historico || []).forEach(function (e) { ((e && e.wo_ids) || []).forEach(function (id) { daqui[id] = true; }); });
+        });
+        const cas = await banco.from("casos_offline").select("id,site,wos");
+        const quais = {};
+        val.forEach(function (v) {
+          (v.wos || []).forEach(function (w) { if (w && w.wo) quais[w.wo] = true; });
+          (v.historico || []).forEach(function (e) { ((e && e.wo_ids) || []).forEach(function (id) { quais[id] = true; }); });
+        });
+        if (!cas.error) cas.data.forEach(function (c) { (c.wos || []).forEach(function (w) { if (w && w.wo) quais[w.wo] = true; }); });
+        const listaQuais = Object.keys(quais);
+        for (let i = 0; i < listaQuais.length; i += 200) {
+          const r = await banco.from("base_preventiva").select("wo").in("wo", listaQuais.slice(i, i + 200));
+          if (r.error) throw new Error("base_preventiva: " + r.error.message);
+          r.data.forEach(function (x) { existentes[x.wo] = true; });
         }
         for (const v of val) {
           const [mudou, wos] = trocarLista(v.wos, v.site);
@@ -453,13 +473,12 @@
           }
         }
         const vistas = {};
-        val.forEach(function (v) { (v.wos || []).forEach(function (w) {
-          if (!w || !w.wo || codigosNovos[w.wo] || mapa[w.wo] || vistas[w.wo]) return;
+        val.forEach(function (v) { if (String(v.data || "").slice(0, 7) !== mes) return; (v.wos || []).forEach(function (w) {
+          if (!w || !w.wo || codigosNovos[w.wo] || existentes[w.wo] || mapa[w.wo] || vistas[w.wo]) return;
           vistas[w.wo] = true;
           const k = chaveBase({ programado_infratel: v.site, tipo: w.tipo, mes: mes }), n = gNovas[k] ? gNovas[k].length : 0;
           resultado.soltas.push(v.site + " · " + (w.tipo || "") + " · " + w.wo + (n > 1 ? " (a planilha tem " + n + " WOs desse tipo no site)" : n === 0 ? " (sem WO desse site e tipo na planilha)" : ""));
         }); });
-        const cas = await banco.from("casos_offline").select("id,site,wos");
         if (!cas.error) {
           for (const c of cas.data) {
             const [mudou, wos] = trocarLista(c.wos, c.site);
