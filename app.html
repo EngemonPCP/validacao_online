@@ -829,6 +829,7 @@
     .pd-tg{display:inline-block;font-size:11px;padding:1px 7px;border-radius:10px;background:#e0e0e0;color:#262626;white-space:nowrap}
     .pd-e1{background:#fcf4d6;color:#684e00}.pd-e2{background:#d0e2ff;color:#0043ce}.pd-e3{background:#defbe6;color:#0e6027}.pd-e4{background:#ffd7d9;color:#a2191f}
     .pd-o1{background:#e8daff;color:#6929c4}.pd-o2{background:#d0e2ff;color:#0043ce}.pd-o3{background:#e0e0e0;color:#393939}
+    .pd-recus{background:#da1e28;color:#fff}.pd-chs{margin-left:10px;font-weight:400;font-size:12px;color:#525252}.pd-chs .pd-tg{margin-right:8px}
     .pd-grp td{background:#f4f4f4;border-top:2px solid #c6c6c6}.pd-site{cursor:pointer;color:#0f62fe}.pd-lin td{vertical-align:top}
     .pd-cab{display:flex;flex-wrap:wrap;gap:22px;align-items:center;background:#fff;border:1px solid #d0d0d0;padding:10px 14px;margin-bottom:10px}
     .pd-cab h1{margin:0;font-size:22px}.pd-cab .k{font-size:11px;color:#525252}.pd-cab .v{font-weight:600}
@@ -6268,6 +6269,7 @@
       let sc = [];
       try { sc = conferir(await banco.from("pendencias_sites").select("*").limit(5000)); } catch (e) { sc = []; }
       estado.pd.sitesConcl = {}; sc.forEach(function (s) { estado.pd.sitesConcl[s.site_chave + "|" + String(s.mes).slice(0, 7)] = s; });
+      await pdCarregarSituacao();
     } catch (e) { $("pdCorpo").innerHTML = '<div class="vl-vazio vl-no">Não consegui carregar as pendências: ' + esc(e.message) + " (o SQL pendencias_sql.txt já foi rodado?)</div>"; return; }
     desenharPendencias();
   }
@@ -6318,6 +6320,87 @@
     estado.pd.itens.forEach(function (p) { const k = pdChaveSite(p); (g[k] = g[k] || { k: k, site: p.site, chave: p.site_chave, mes: p.mes, itens: [] }).itens.push(p); });
     return g;
   }
+
+  // Situação por WO: passou na Validação online? passou na análise de Relatórios? o que o cliente respondeu?
+  function pdWosDe(itens) { const r = []; itens.forEach(function (p) { const w = p.evidencia && p.evidencia.wo; if (w && r.indexOf(String(w)) < 0) r.push(String(w)); }); return r; }
+  async function pdCarregarSituacao() {
+    const P = estado.pd; P.sw = { val: {}, rel: {}, cli: {} };
+    const wos = pdWosDe(P.itens); if (!wos.length) return;
+    const chaves = []; P.itens.forEach(function (p) { if (chaves.indexOf(p.site_chave) < 0) chaves.push(p.site_chave); });
+    const tem = {};
+    wos.forEach(function (w) { tem[w] = 1; });
+    try {   // Validação online
+      for (let i = 0; i < chaves.length; i += 100) {
+        const v = conferir(await banco.from("validacoes").select("wos,situacao,resultado").in("site_chave", chaves.slice(i, i + 100)).limit(5000));
+        v.forEach(function (x) {
+          if (x.situacao === "cancelada") return;
+          const passou = x.situacao === "encerrada" && (x.resultado === "validada" || x.resultado === "ressalva");
+          (x.wos || []).forEach(function (o) {
+            const w = String(o && o.wo || ""); if (!tem[w]) return;
+            if (passou) P.sw.val[w] = "Passou"; else if (P.sw.val[w] !== "Passou") P.sw.val[w] = "Não passou";
+          });
+        });
+      }
+    } catch (e) { /* sem validações */ }
+    try {   // Relatórios
+      for (let i = 0; i < wos.length; i += 100) {
+        const r = conferir(await banco.from("relatorios_analise").select("wo,refazer").in("wo", wos.slice(i, i + 100)).limit(5000));
+        r.forEach(function (x) { const w = String(x.wo); if (x.refazer) P.sw.rel[w] = "Não passou"; else if (!P.sw.rel[w]) P.sw.rel[w] = "Passou"; });
+      }
+    } catch (e) { /* sem análise */ }
+    try {   // Retorno do cliente
+      for (let i = 0; i < wos.length; i += 100) {
+        const r = conferir(await banco.from("recusas_cliente").select("wo,mes,resultado,motivo").in("wo", wos.slice(i, i + 100)).limit(5000));
+        r.forEach(function (x) { P.sw.cli[String(x.wo) + "|" + x.mes] = x; });
+      }
+    } catch (e) { /* tabela recusas_cliente ainda não criada */ }
+  }
+  function pdSitWo(w, mes) {
+    const sw = estado.pd.sw || { val: {}, rel: {}, cli: {} }, c = sw.cli[w + "|" + String(mes).slice(0, 7)];
+    return { val: sw.val[w] || "Não analisado", rel: sw.rel[w] || "Não analisado", cli: c ? c.resultado : "Sem retorno", motivo: c && c.motivo || "" };
+  }
+  function pdResumo(lista, campo, bom) {   // junta várias WOs numa só etiqueta
+    if (!lista.length) return "Não analisado";
+    if (lista.some(function (x) { return x[campo] === "Não passou"; })) return "Não passou";
+    if (lista.every(function (x) { return x[campo] === bom; })) return bom;
+    return "Não analisado";
+  }
+  function pdChip(txt, tipo) { const c = tipo === "ok" ? "pd-e3" : tipo === "mau" ? "pd-e4" : "pd-o3"; return '<span class="pd-tg ' + c + '">' + esc(txt) + "</span>"; }
+  function pdChipsSite(s) {
+    const lst = pdWosDe(s.itens).map(function (w) { return pdSitWo(w, s.mes); });
+    if (!lst.length) return "";
+    const v = pdResumo(lst, "val", "Passou"), r = pdResumo(lst, "rel", "Passou");
+    const rec = lst.some(function (x) { return x.cli === "Recusada"; }), ana = lst.some(function (x) { return x.cli === "Analisada"; });
+    return ' <span class="pd-chs">Validação online: ' + pdChip(v, v === "Passou" ? "ok" : v === "Não passou" ? "mau" : "") + ' Relatórios: ' + pdChip(r, r === "Passou" ? "ok" : r === "Não passou" ? "mau" : "") +
+      ' Cliente: ' + (rec ? '<span class="pd-tg pd-recus">Recusada</span>' : pdChip(ana ? "Analisada" : "Sem retorno", "")) + "</span>";
+  }
+  function pdMesAtual() { return hoje().slice(0, 7); }
+  function pdWoRisco(abertas) {   // WOs do mês com pendência aberta há 7+ dias
+    const m = pdMesAtual(), r = {};
+    abertas.forEach(function (p) { const w = p.evidencia && p.evidencia.wo; if (w && String(p.mes).slice(0, 7) === m && pdDias(p) >= REGRAS.offline.diasRisco) r[w] = 1; });
+    return Object.keys(r);
+  }
+  function pdExtrairBase() {
+    if (typeof XLSX === "undefined") { mostrarAviso("A biblioteca de Excel não carregou. Aperte Ctrl+F5 e tente de novo.", "erro"); return; }
+    const P = estado.pd, wb = XLSX.utils.book_new(), porWo = {};
+    P.itens.forEach(function (p) {
+      const w = p.evidencia && p.evidencia.wo; if (!w) return;
+      const k = w + "|" + String(p.mes).slice(0, 7), o = porWo[k] || (porWo[k] = { wo: w, site: p.site, mes: String(p.mes).slice(0, 7), tot: 0, ab: 0, dias: 0 });
+      o.tot++; if (pdAberta(p)) { o.ab++; o.dias = Math.max(o.dias, pdDias(p)); }
+    });
+    const linhasWo = Object.keys(porWo).sort().map(function (k) {
+      const o = porWo[k], s = pdSitWo(o.wo, o.mes);
+      return { "WO": o.wo, "Site": o.site, "Mês": o.mes, "Validação online": s.val, "Relatórios": s.rel, "Cliente": s.cli, "Motivo da recusa": s.motivo,
+        "Pendências (total)": o.tot, "Pendências abertas": o.ab, "Maior tempo aberta (dias)": o.ab ? o.dias : "", "Risco de recusa": (o.ab && o.dias >= REGRAS.offline.diasRisco) ? "Sim" : "Não" };
+    });
+    const linhasP = P.itens.slice().sort(function (a, b) { return String(a.site).localeCompare(String(b.site)) || a.id - b.id; }).map(function (p) {
+      return { "Site": p.site, "Mês": String(p.mes).slice(0, 7), "WO": (p.evidencia && p.evidencia.wo) || "", "Origem": (p.origens || []).map(function (o) { return (PD_ORIG[o] || [o])[0]; }).join(" + "), "Aba": p.aba || "", "Item": p.tag || "", "Tipo": p.tipo || "",
+        "Pendência": p.texto || "", "Estado": p.estado, "Responsável": p.responsavel ? nomeDoEmail(p.responsavel) : "", "Aberta há (dias)": pdAberta(p) ? pdDias(p) : "", "Criada em": p.criado_em ? String(p.criado_em).slice(0, 10) : "", "Classificação": p.classificacao || "" };
+    });
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(linhasWo.length ? linhasWo : [{ "WO": "" }]), "WOs");
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(linhasP.length ? linhasP : [{ "Site": "" }]), "Pendências");
+    XLSX.writeFile(wb, "Pendencias_" + hoje() + ".xlsx");
+  }
   function desenharPendencias() {
     const P = estado.pd;
     if (P.sel) { desenharSitePend(); return; }
@@ -6335,19 +6418,25 @@
     const abertas = base.filter(pdAberta), minhas = abertas.filter(function (p) { return p.responsavel === me; });
     const n = { novas: abertas.filter(function (p) { return !p.responsavel; }).length, trat: abertas.filter(function (p) { return p.estado === "Em tratativa"; }).length, minha: minhas.length,
       hoje: base.filter(function (p) { return p.concluida_em && String(new Date(p.concluida_em).toLocaleDateString("sv-SE")) === hojeS; }).length,
-      risco: abertas.filter(function (p) { return pdDias(p) >= REGRAS.offline.diasRisco; }).length, conc: base.filter(function (p) { return !pdAberta(p); }).length };
+      risco: pdWoRisco(abertas).length, conc: base.filter(function (p) { return !pdAberta(p); }).length };
     const resps = []; P.itens.forEach(function (p) { if (p.responsavel && resps.indexOf(p.responsavel) < 0) resps.push(p.responsavel); }); resps.sort();
-    $("pdCards").innerHTML = '<div class="vl-c' + (n.novas ? " amar" : "") + '"><div class="r">Novas (sem responsável)</div><div class="v">' + n.novas + '</div></div><div class="vl-c"><div class="r">Em tratativa</div><div class="v">' + n.trat + '</div></div><div class="vl-c"><div class="r">Minha fila</div><div class="v">' + n.minha + '</div></div><div class="vl-c"><div class="r">Resolvidas hoje</div><div class="v">' + n.hoje + '</div></div><div class="vl-c' + (n.risco ? " verm" : "") + '"><div class="r">Com risco de recusa (' + REGRAS.offline.diasRisco + '+ dias)</div><div class="v">' + n.risco + "</div></div>";
+    $("pdCards").innerHTML = '<div class="vl-c' + (n.novas ? " amar" : "") + '"><div class="r">Novas (sem responsável)</div><div class="v">' + n.novas + '</div></div><div class="vl-c"><div class="r">Em tratativa</div><div class="v">' + n.trat + '</div></div><div class="vl-c"><div class="r">Resolvidas hoje</div><div class="v">' + n.hoje + '</div></div><div class="vl-c' + (n.risco ? " verm" : "") + '"><div class="r">WOs de ' + mesRel(pdMesAtual() + "-01").split("/")[0] + ' com risco de recusa (pendência aberta há ' + REGRAS.offline.diasRisco + '+ dias)</div><div class="v">' + n.risco + "</div></div>";
     $("pdFiltros").innerHTML = '<div class="vl-chips" id="pdChips">' + [["tratar", "A tratar", abertas.length], ["minha", "Minha fila", n.minha], ["conc", "Concluídas", n.conc]].map(function (c) { return '<button data-pdf="' + c[0] + '"' + (P.filtro === c[0] ? ' class="ativo"' : "") + ">" + c[1] + " · " + c[2] + "</button>"; }).join("") + "</div>" +
       '<div class="pd-sel"><label>Origem</label><select id="pdOrigem"><option value="">Todas</option>' + Object.keys(PD_ORIG).map(function (o) { return '<option value="' + o + '"' + (P.origem === o ? " selected" : "") + ">" + PD_ORIG[o][0] + "</option>"; }).join("") + "</select></div>" +
       '<div class="pd-sel"><label>Tipo</label><select id="pdTipo"><option value="">Todos</option>' + PD_TIPOS.map(function (t) { return '<option' + (P.tipo === t ? " selected" : "") + ">" + esc(t) + "</option>"; }).join("") + "</select></div>" +
       '<div class="pd-sel"><label>Responsável</label><select id="pdResp"><option value="">Todos</option><option value="__sem"' + (P.resp === "__sem" ? " selected" : "") + ">Sem responsável</option>" + resps.map(function (x) { return '<option value="' + esc(x) + '"' + (P.resp === x ? " selected" : "") + ">" + esc(nomeDoEmail(x)) + "</option>"; }).join("") + "</select></div>" +
+      '<div class="pd-sel"><label>Situação</label><select id="pdSit"><option value="">Todas</option><option value="rec"' + (P.sit === "rec" ? " selected" : "") + '>Só recusadas pelo cliente</option><option value="risco"' + (P.sit === "risco" ? " selected" : "") + '>Só com risco de recusa</option></select></div>' +
       '<div class="pd-sel"><label>Site</label><input id="pdBusca" type="search" placeholder="Pesquisar site" value="' + esc(P.busca || "") + '"></div>' +
-      '<div style="margin-left:auto;display:flex;gap:6px;align-items:flex-end"><button class="bt peq" data-pdx="abrir">Expandir tudo</button><button class="bt peq" data-pdx="fechar">Recolher tudo</button></div>';
+      '<div style="margin-left:auto;display:flex;gap:6px;align-items:flex-end"><button class="bt peq" data-pdx="abrir">Expandir tudo</button><button class="bt peq" data-pdx="fechar">Recolher tudo</button><button class="bt peq" data-pdx="extrair">Extrair base (Excel)</button></div>';
     const g = pdSites(), grupos = [];
     Object.keys(g).forEach(function (k) {
       const s = g[k], vis = s.itens.filter(function (p) { return ok(p) && (P.filtro === "tratar" ? pdAberta(p) : P.filtro === "minha" ? (pdAberta(p) && p.responsavel === me) : !pdAberta(p)); });
       if (!vis.length) return;
+      if (P.sit) {
+        const wl = pdWosDe(s.itens);
+        if (P.sit === "rec" && !wl.some(function (w) { return pdSitWo(w, s.mes).cli === "Recusada"; })) return;
+        if (P.sit === "risco" && !s.itens.some(function (p) { return pdAberta(p) && p.evidencia && p.evidencia.wo && pdDias(p) >= REGRAS.offline.diasRisco; })) return;
+      }
       s.vis = vis; s.abertas = s.itens.filter(pdAberta).length; grupos.push(s);
     });
     grupos.sort(function (a, b) { return b.abertas - a.abertas || String(a.site).localeCompare(String(b.site)); });
@@ -6358,7 +6447,7 @@
       t = '<table><tr><th style="width:28px"></th><th>Origem</th><th>Aba / item</th><th>Pendência</th><th>Responsável</th><th>Há</th><th>Estado</th></tr>';
       grupos.forEach(function (s) {
         const aberto = P.abertos[s.k] !== undefined ? P.abertos[s.k] : !!busca;
-        t += '<tr class="pd-grp"><td data-pdg="' + esc(s.k) + '" style="cursor:pointer">' + (aberto ? "▾" : "▸") + '</td><td colspan="6"><b class="pd-site" data-pds="' + esc(s.k) + '">' + esc(s.site) + "</b> · " + esc(mesRel(s.mes)) + " · " + s.vis.length + (s.vis.length === 1 ? " pendência" : " pendências") +
+        t += '<tr class="pd-grp"><td data-pdg="' + esc(s.k) + '" style="cursor:pointer">' + (aberto ? "▾" : "▸") + '</td><td colspan="6"><b class="pd-site" data-pds="' + esc(s.k) + '">' + esc(s.site) + "</b> · " + esc(mesRel(s.mes)) + " · " + s.vis.length + (s.vis.length === 1 ? " pendência" : " pendências") + (pdWosDe(s.itens).length ? ' · WO ' + esc(pdWosDe(s.itens).join(", ")) : "") + pdChipsSite(s) +
           ' <a class="rv-lk" data-pdficha="' + esc(s.k) + '" style="margin-left:10px;font-weight:400">Ficha</a></td></tr>';
         if (aberto) s.vis.forEach(function (p) {
           t += '<tr class="pd-lin"><td>' + (pdAberta(p) ? '<input type="checkbox" data-pdm="' + p.id + '"' + (P.marcadas[p.id] ? " checked" : "") + ">" : "") + "</td><td>" + pdTagsOrigem(p) + "</td><td>" + esc(p.aba + (p.tag ? " " + p.tag : "")) + "</td><td>" + esc(p.texto) + "</td><td>" +
@@ -6594,7 +6683,7 @@
     const g2 = e.target.closest("[data-pdg2]"); if (g2) { P.gfiltro = g2.dataset.pdg2; desenharSitePend(); return; }
     const sn = e.target.closest("[data-pds]"); if (sn) { pdAbrirSite(sn.dataset.pds); return; }
     const gr = e.target.closest("[data-pdg]"); if (gr) { const k = gr.dataset.pdg, atual = P.abertos[k] !== undefined ? P.abertos[k] : !!String(P.busca || "").trim(); P.abertos[k] = !atual; desenharPendencias(); return; }
-    const x = e.target.closest("[data-pdx]"); if (x) { P.abertos = {}; (P.chaves || []).forEach(function (k) { P.abertos[k] = x.dataset.pdx === "abrir"; }); desenharPendencias(); return; }
+    const x = e.target.closest("[data-pdx]"); if (x && x.dataset.pdx === "extrair") { pdExtrairBase(); return; } if (x) { P.abertos = {}; (P.chaves || []).forEach(function (k) { P.abertos[k] = x.dataset.pdx === "abrir"; }); desenharPendencias(); return; }
     const ch = e.target.closest("#pdChips button"); if (ch) { P.filtro = ch.dataset.pdf; desenharPendencias(); return; }
     const lt = e.target.closest("[data-pdl]"); if (lt) { pdLote(lt.dataset.pdl); return; }
   });
@@ -6602,7 +6691,7 @@
     if (!$("telaPendencias") || $("telaPendencias").classList.contains("oculto")) return;
     const P = estado.pd, t = e.target;
     if (t.matches && t.matches("[data-pdm]")) { P.marcadas[t.dataset.pdm] = t.checked; desenharPendencias(); return; }
-    if (t.id === "pdOrigem") { P.origem = t.value; desenharPendencias(); } else if (t.id === "pdTipo") { P.tipo = t.value; desenharPendencias(); } else if (t.id === "pdResp") { P.resp = t.value; desenharPendencias(); }
+    if (t.id === "pdOrigem") { P.origem = t.value; desenharPendencias(); } else if (t.id === "pdTipo") { P.tipo = t.value; desenharPendencias(); } else if (t.id === "pdResp") { P.resp = t.value; desenharPendencias(); } else if (t.id === "pdSit") { P.sit = t.value; desenharPendencias(); }
   });
   document.addEventListener("input", function (e) {
     if (e.target && e.target.id === "pdBusca") { estado.pd.busca = e.target.value; desenharPendencias(); const b = $("pdBusca"); if (b) { b.focus(); b.setSelectionRange(b.value.length, b.value.length); } }

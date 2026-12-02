@@ -93,6 +93,18 @@
     <div id="msgGravarEquip"></div>
   </div>
 
+  <div class="caixa oculto" id="caixaRec">
+    <h2>Retorno do cliente (casos analisados e recusados)</h2>
+    <div class="pequeno">Planilha com as colunas <b>WO</b>, <b>Resultado</b> (Analisada ou Recusada; também aceito Invalidar/Invalidada = recusada e Validar/Validada = analisada) e <b>Motivo</b>. O mês é o do campo "Mês desta carga". Se a WO já tinha retorno nesse mês, ele é atualizado.</div>
+    <div class="pequeno" id="ultimaRec"></div>
+    <button id="botaoModeloRec" type="button">Baixar modelo da planilha</button>
+    <input id="arquivoRec" type="file" accept=".xlsx,.xlsm,.csv">
+    <div id="msgRec"></div>
+    <div id="resumoRec"></div>
+    <button id="botaoGravarRec" disabled>Gravar retorno do cliente</button>
+    <div id="msgGravarRec"></div>
+  </div>
+
   <div class="caixa oculto" id="caixaVal">
     <h2>Validação do cliente (aba "Validação" da Atualização_Preventiva)</h2>
     <div class="pequeno" id="ultimaVal"></div>
@@ -508,6 +520,8 @@
         mostrarUltimaEquip();
         $("caixaVal").classList.remove("oculto");
         mostrarUltimaVal();
+        $("caixaRec").classList.remove("oculto");
+        mostrarUltimaRec();
         mostrarUltimaAtualizacao();
         mostrarUltimaSites();
         $("caixaUso").classList.remove("oculto");
@@ -827,6 +841,88 @@
           : '<span class="ok">Pronto: ' + gravadas + " equipamentos gravados.</span>";
         mostrarUltimaEquip();
         $("botaoGravarEquip").disabled = false;
+      });
+
+
+      // ---- retorno do cliente (casos analisados / recusados) ---------
+      let recParaGravar = [];
+      async function mostrarUltimaRec() {
+        const r = await banco.from("recusas_cliente").select("importada_em,mes").order("importada_em", { ascending: false }).limit(1);
+        $("ultimaRec").textContent = r.error ? "A tabela recusas_cliente ainda não existe: rode o SQL recusas_cliente_sql.txt no Supabase."
+          : (r.data && r.data.length ? "Último retorno gravado (mês " + r.data[0].mes + "): " + new Date(r.data[0].importada_em).toLocaleString("pt-BR") : "Nenhum retorno do cliente gravado ainda.");
+      }
+      $("botaoModeloRec").addEventListener("click", function () {
+        const wb = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([["WO", "Resultado", "Motivo"], ["WO000000", "Analisada", ""], ["WO000001", "Recusada", "Descreva o motivo informado pelo cliente"]]), "Retorno");
+        XLSX.writeFile(wb, "Modelo_retorno_do_cliente.xlsx");
+      });
+      $("arquivoRec").addEventListener("change", async function (evento) {
+        const arquivo = evento.target.files[0];
+        if (!arquivo) return;
+        $("msgRec").textContent = "Lendo o arquivo..."; $("botaoGravarRec").disabled = true; $("resumoRec").innerHTML = "";
+        let pasta;
+        try { pasta = XLSX.read(await arquivo.arrayBuffer(), { type: "array" }); }
+        catch (e) { $("msgRec").innerHTML = '<span class="erro">Não consegui abrir o arquivo: ' + e.message + "</span>"; return; }
+        let linhas = null, aba = "";
+        for (const nome of pasta.SheetNames) {
+          const matriz = XLSX.utils.sheet_to_json(pasta.Sheets[nome], { header: 1, raw: true, defval: "" });
+          let cab = -1, c = {};
+          for (let i = 0; i < Math.min(matriz.length, 15) && cab < 0; i++) {
+            const nomes = matriz[i].map(limpar);
+            const iw = nomes.findIndex(function (n) { return n === "wo" || n === "numero da wo" || n === "n wo" || n === "work order"; });
+            const ir = nomes.findIndex(function (n) { return n === "resultado" || n === "status" || n === "situacao" || n === "retorno"; });
+            if (iw >= 0 && ir >= 0) { cab = i; c = { w: iw, r: ir, m: nomes.findIndex(function (n) { return n.indexOf("motivo") === 0 || n === "justificativa" || n === "observacao"; }) }; }
+          }
+          if (cab < 0) continue;
+          linhas = []; let semWo = 0, invalidas = 0; var textos = {};
+          for (let i = cab + 1; i < matriz.length; i++) {
+            const lin = matriz[i], wo = String(lin[c.w] == null ? "" : lin[c.w]).trim();
+            if (!wo) { if (lin.some(function (x) { return String(x).trim(); })) semWo++; continue; }
+            const t = limpar(lin[c.r]), res = (t.indexOf("recus") === 0 || t.indexOf("invalid") === 0 || t.indexOf("reprov") === 0) ? "Recusada" : ((t.indexOf("analis") === 0 || t.indexOf("valid") === 0 || t.indexOf("aprov") === 0) ? "Analisada" : "");
+            if (!res) { invalidas++; continue; }
+            textos[t] = res;
+            linhas.push({ wo: wo, resultado: res, motivo: c.m >= 0 ? String(lin[c.m] == null ? "" : lin[c.m]).trim() : "" });
+          }
+          linhas.semWo = semWo; linhas.invalidas = invalidas; linhas.textos = textos; aba = nome; break;
+        }
+        if (!linhas) { $("msgRec").innerHTML = '<span class="erro">Não achei as colunas WO e Resultado em nenhuma aba. Use o modelo da planilha.</span>'; return; }
+        const vistos = {}; recParaGravar = [];
+        linhas.forEach(function (l) { vistos[l.wo] = l; });   // se a WO repete, vale a última linha
+        Object.keys(vistos).forEach(function (w) { recParaGravar.push(vistos[w]); });
+        const mes = MES_DA_CARGA(), existentes = {};
+        try {
+          for (let i = 0; i < recParaGravar.length; i += 200) {
+            const q = await banco.from("base_preventiva").select("wo").eq("mes", mes).in("wo", recParaGravar.slice(i, i + 200).map(function (l) { return l.wo; }));
+            (q.data || []).forEach(function (x) { existentes[x.wo] = 1; });
+          }
+        } catch (e) { /* sem conferir */ }
+        const fora = recParaGravar.filter(function (l) { return !existentes[l.wo]; }).length;
+        const rec = recParaGravar.filter(function (l) { return l.resultado === "Recusada"; }).length;
+        const semMotivo = recParaGravar.filter(function (l) { return l.resultado === "Recusada" && !l.motivo; }).length;
+        $("msgRec").textContent = "";
+        $("resumoRec").innerHTML = "<p>Mês do retorno: <b>" + mes + "</b> · Aba lida: <b>" + aba + "</b> · WOs lidas: <b>" + recParaGravar.length + "</b> · analisadas: <b>" + (recParaGravar.length - rec) + "</b> · recusadas: <b>" + rec + "</b> · WOs que não existem na base do mês: <b>" + fora + "</b></p>" +
+          "<p>Como li o campo Resultado: " + Object.keys(linhas.textos || {}).map(function (k) { return "<b>" + k.toUpperCase() + "</b> → " + linhas.textos[k]; }).join(" · ") + "</p>" +
+          (linhas.invalidas ? '<p class="aviso">' + linhas.invalidas + " linha(s) com Resultado diferente de Analisada/Recusada foram ignoradas.</p>" : "") +
+          (semMotivo ? '<p class="aviso">' + semMotivo + " recusada(s) sem motivo preenchido.</p>" : "") +
+          (fora ? '<p class="aviso">Confira o campo "Mês desta carga": há WOs que não estão na base desse mês.</p>' : "");
+        $("botaoGravarRec").disabled = recParaGravar.length === 0;
+        $("msgGravarRec").textContent = "";
+      });
+      $("botaoGravarRec").addEventListener("click", async function () {
+        if (!confirm("Gravar o retorno do cliente no mês " + MES_DA_CARGA() + "? WOs que já tinham retorno neste mês serão atualizadas.")) return;
+        $("botaoGravarRec").disabled = true;
+        const mes = MES_DA_CARGA(), carimbo = new Date().toISOString(), arq = $("arquivoRec").files[0] ? $("arquivoRec").files[0].name : "";
+        let gravadas = 0;
+        for (let i = 0; i < recParaGravar.length; i += 500) {
+          const parte = recParaGravar.slice(i, i + 500).map(function (l) { return { wo: l.wo, mes: mes, resultado: l.resultado, motivo: l.motivo || null, arquivo: arq, importada_em: carimbo }; });
+          const r = await banco.from("recusas_cliente").upsert(parte, { onConflict: "wo,mes" });
+          if (r.error) { $("msgGravarRec").innerHTML = '<span class="erro">Erro ao gravar: ' + r.error.message + " (o que já estava gravado foi mantido)</span>"; $("botaoGravarRec").disabled = false; return; }
+          gravadas += parte.length;
+          $("msgGravarRec").textContent = "Gravando... " + gravadas + " de " + recParaGravar.length;
+        }
+        $("msgGravarRec").innerHTML = '<span class="ok">Pronto: ' + gravadas + " WOs gravadas.</span>";
+        mostrarUltimaRec();
+        $("botaoGravarRec").disabled = false;
       });
 
       // ---- validação do cliente (aba "Validação" da Atualização_Preventiva) ---------
