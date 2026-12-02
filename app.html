@@ -6381,7 +6381,7 @@
     };
   }
   function pdChip(txt) {
-    const c = txt === "Analisado" ? "pd-cv" : txt === "Recusado" ? "pd-cs" : "pd-cr";
+    const c = txt === "Analisado" ? "pd-cv" : txt === "Recusado" ? "pd-cs" : txt === "Sem Retorno" ? "pd-o3" : "pd-cr";
     return '<span class="pd-tg ' + c + '">' + esc(txt) + "</span>";
   }
   function pdChipsWo(s) {
