@@ -1542,11 +1542,19 @@
   const banco = supabase.createClient(ENDERECO, CHAVE);
 
   // Cronograma é guardado por mês: pega os equipamentos do mês do caso; sem o mês, usa o mais recente até ele (ou o primeiro depois).
+  // Para cada grupo (tipo + segmento) do site, usa o mês mais recente até o mês do caso em que o grupo aparece (ou o primeiro depois dele).
+  // Assim os nomes (tags) são sempre os mais atuais e um tipo que só aparece em outros meses (ex.: Clima) não se perde.
   function escolherMesEquip(linhas, mes) {
     if (!linhas.length || !("mes" in linhas[0])) return linhas;
-    const ms = linhas.map(function (r) { return r.mes; }).filter(function (m, i, a) { return a.indexOf(m) === i; }).sort();
-    const alvo = ms.filter(function (m) { return m <= mes; }).pop() || ms[0];
-    return linhas.filter(function (r) { return r.mes === alvo; });
+    const gk = function (r) { return String(r.tipo || "").trim().toUpperCase() + "|" + String(r.segmento || "").trim().toUpperCase(); };
+    const por = {};
+    linhas.forEach(function (r) { (por[gk(r)] = por[gk(r)] || {})[r.mes] = true; });
+    const alvo = {};
+    Object.keys(por).forEach(function (k) {
+      const ms = Object.keys(por[k]).sort();
+      alvo[k] = ms.filter(function (m) { return m <= mes; }).pop() || ms[0];
+    });
+    return linhas.filter(function (r) { return r.mes === alvo[gk(r)]; });
   }
   // Mês do caso pelo mês da base em que as WOs estão (um caso de novembro fechado em dezembro continua sendo de novembro).
   async function mesDoCasoWos(r) {
