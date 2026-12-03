@@ -474,7 +474,18 @@
           const [mudou, wos] = trocarLista(v.wos, v.site);
           let histMudou = false;
           const hist = (v.historico || []).map(function (e) {
-            if (!e || !e.wo_ids) return e;
+            if (!e) return e;
+            let ee = e;
+            if (e.por_wo && typeof e.por_wo === "object") {   // resultado por WO: as chaves também são códigos de WO
+              const pw = {}; let pwMudou = false;
+              Object.keys(e.por_wo).forEach(function (k) {
+                const n = mapa[k] || realDe({ wo: k, tipo: (v.wos || []).filter(function (w) { return w.wo === k; }).map(function (w) { return w.tipo; })[0] }, v.site);
+                if (n && n !== k) { pw[n] = e.por_wo[k]; pwMudou = true; mapa[k] = n; } else pw[k] = e.por_wo[k];
+              });
+              if (pwMudou) { histMudou = true; ee = Object.assign({}, e, { por_wo: pw }); }
+            }
+            if (!ee.wo_ids) return ee;
+            e = ee;
             const ids = e.wo_ids.map(function (id) { const n = mapa[id] || (realDe({ wo: id, tipo: (v.wos || []).filter(function (w) { return w.wo === id; }).map(function (w) { return w.tipo; })[0] }, v.site)); if (n && n !== id) { histMudou = true; return n; } return id; });
             return Object.assign({}, e, { wo_ids: ids });
           });
