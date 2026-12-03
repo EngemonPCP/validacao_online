@@ -497,6 +497,14 @@
             if (mudou) await banco.from("casos_offline").update({ wos: wos }).eq("id", c.id);
           }
         }
+        // Pendências e análises de Relatórios também guardam a WO: troca nelas (função trocar_wo_provisoria, SQL trocar_wo_sql.txt)
+        resultado.pendencias = 0; resultado.relatorios = 0; resultado.semFuncao = false;
+        for (const velho of Object.keys(mapa)) {
+          if (!velho || velho === mapa[velho]) continue;
+          const r = await banco.rpc("trocar_wo_provisoria", { p_velho: velho, p_novo: mapa[velho] });
+          if (r.error) { if (/does not exist|schema cache|could not find/i.test(r.error.message)) { resultado.semFuncao = true; break; } throw new Error("trocar_wo_provisoria: " + r.error.message); }
+          resultado.pendencias += (r.data && r.data.pendencias) || 0; resultado.relatorios += (r.data && r.data.relatorios) || 0;
+        }
         resultado.semPar = orfas.filter(function (w) { return usados[w]; }).length;
         return resultado;
       }
@@ -670,6 +678,8 @@
         } else {
           $("msgGravar").innerHTML = '<span class="ok">Pronto: ' + gravadas + " WOs gravadas.</span>" +
             (trocas && (trocas.trocas || trocas.validacoes) ? '<br><span class="ok">Códigos provisórios trocados pela WO real em ' + trocas.trocas + " WO(s) já usadas (" + trocas.validacoes + " validação(ões) atualizada(s)).</span>" : "") +
+            (trocas && (trocas.pendencias || trocas.relatorios) ? '<br><span class="ok">Também troquei a WO em ' + trocas.pendencias + " pendência(s) e " + trocas.relatorios + " linha(s) de análise de Relatórios.</span>" : "") +
+            (trocas && trocas.semFuncao ? '<br><span class="aviso">Rode o SQL trocar_wo_sql.txt no Supabase para que as pendências e os Relatórios também troquem a WO provisória.</span>' : "") +
             (trocas && trocas.soltas && trocas.soltas.length ? '<br><span class="aviso">' + trocas.soltas.length + " WO(s) de validações continuam com código antigo e sem par:<br>" + trocas.soltas.slice(0, 40).map(function (x) { return esc(x); }).join("<br>") + "</span>" : "") +
             (trocas && trocas.semPar ? '<br><span class="aviso">' + trocas.semPar + " WO(s) já registrada(s) com código provisório não tiveram par (mesmo site e tipo) na planilha nova. Confira essas visitas.</span>" : "");
         }
